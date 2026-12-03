@@ -17,7 +17,17 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://www.google.com/recaptcha/api.js" async defer></script>
   <style>
-    body { font-family: 'Montserrat', system-ui, sans-serif; background: #f3eee4; color: #141210; }
+    body { font-family: 'Montserrat', system-ui, sans-serif; background: #f3eee4; color: #141210; position: relative; }
+    .logo-overlay {
+      position: fixed;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      opacity: 0.3;
+      pointer-events: none;
+      z-index: -1;
+    }
     .card { background: #fffdf9; border: 1px solid #e8e0d0; border-radius: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.04); padding: 1.75rem 1.75rem; }
     button { transition: opacity 0.15s, transform 0.1s; }
     button:hover { opacity: 0.92; }
@@ -40,6 +50,7 @@
   <!-- Google Tag Manager (noscript) -->
   <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-N56TDJRC" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
   <!-- End Google Tag Manager (noscript) -->
+  <div id="logoOverlay" class="logo-overlay"></div>
   <div id="app"></div>
   <script>
     const API = window.location.origin;
@@ -93,35 +104,63 @@
       return 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
     }
 
+    function contrastRatio(hex1, hex2) {
+      const l1 = luminance(hex1);
+      const l2 = luminance(hex2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
     function ensureContrast(bgHex, textHex = '#141210') {
-      const bgLum = luminance(bgHex);
-      const textLum = luminance(textHex);
-      const ratio = (Math.max(bgLum, textLum) + 0.05) / (Math.min(bgLum, textLum) + 0.05);
-      if (ratio >= 4.5) return bgHex;
+      if (contrastRatio(bgHex, textHex) >= 4.5) return bgHex;
       let percent = 0;
       let adjusted = bgHex;
-      while (percent < 80) {
+      while (percent < 90) {
         percent += 5;
         adjusted = darken(bgHex, percent);
-        const newLum = luminance(adjusted);
-        const newRatio = (Math.max(newLum, textLum) + 0.05) / (Math.min(newLum, textLum) + 0.05);
-        if (newRatio >= 4.5) return adjusted;
+        if (contrastRatio(adjusted, textHex) >= 4.5) return adjusted;
       }
-      return adjusted;
+      return '#1a1a1a';
+    }
+
+    function ensureButtonContrast(primaryHex) {
+      // Ensure white text on button has good contrast
+      if (contrastRatio(primaryHex, '#ffffff') >= 4.5) return primaryHex;
+      // Darken until contrast is good
+      let percent = 0;
+      let adjusted = primaryHex;
+      while (percent < 90) {
+        percent += 5;
+        adjusted = darken(primaryHex, percent);
+        if (contrastRatio(adjusted, '#ffffff') >= 4.5) return adjusted;
+      }
+      return '#1e3a5f';
     }
 
     function applyTheme() {
+      const overlay = document.getElementById('logoOverlay');
       if (state.view === 'home') {
         document.body.style.background = DEFAULT_BRANDING.background;
         document.documentElement.style.setProperty('--primary', DEFAULT_BRANDING.primary);
+        if (overlay) overlay.style.backgroundImage = '';
         return;
       }
       let bg = state.branding.background || '#f3eee4';
       bg = ensureContrast(bg);
       state.branding.background = bg;
-      const primary = state.branding.primary || '#1e3a5f';
+      let primary = state.branding.primary || '#1e3a5f';
+      primary = ensureButtonContrast(primary);
+      state.branding.primary = primary;
       document.body.style.background = bg;
       document.documentElement.style.setProperty('--primary', primary);
+
+      // Logo overlay at 30% opacity
+      if (overlay) {
+        if (state.branding.logo && state.view !== 'home') {
+          overlay.style.backgroundImage = `url(${state.branding.logo})`;
+        } else {
+          overlay.style.backgroundImage = '';
+        }
+      }
     }
 
     async function api(path, opts = {}) {
@@ -217,7 +256,8 @@
           let max = 0, best = '30,58,95';
           for (const [k, v] of Object.entries(colors)) if (v > max) { max = v; best = k; }
           const [r,g,b] = best.split(',').map(Number);
-          const primary = '#' + [r,g,b].map(x => x.toString(16).padStart(2,'0')).join('');
+          let primary = '#' + [r,g,b].map(x => x.toString(16).padStart(2,'0')).join('');
+          primary = ensureButtonContrast(primary);
           let background = lighten(primary, 75);
           background = ensureContrast(background);
           callback({ primary, background });
@@ -236,24 +276,25 @@
       const isFill = live.type === 'fill';
       let opts;
       if (isFill) {
-        // For fill-in-the-blank, show all unique answers sorted by count
         opts = Object.keys(results).sort((a, b) => (results[b] || 0) - (results[a] || 0));
       } else {
         opts = live.options ? live.options.split('|') : (live.type === 'yesno' ? ['Yes','No'] : Object.keys(results).length ? Object.keys(results) : ['1','2','3','4','5']);
       }
       if (!opts.length) return '<p class="text-stone-500 text-sm">No answers yet.</p>';
+      const primary = state.branding.primary || '#1e3a5f';
       return opts.map(opt => {
         const count = results[opt] || 0;
         const pct = total ? Math.round((count / total) * 100) : 0;
         return `<div class="mb-3">
           <div class="flex justify-between text-sm mb-1"><span>${opt}</span><span>${pct}% · ${count}</span></div>
-          <div class="h-3 bg-stone-200 rounded-full overflow-hidden"><div class="h-full rounded-full transition-all duration-500" style="width:${pct}%;background:${state.branding.primary || '#1e3a5f'}"></div></div>
+          <div class="h-3 bg-stone-200 rounded-full overflow-hidden"><div class="h-full rounded-full transition-all duration-500" style="width:${pct}%;background:${primary}"></div></div>
         </div>`;
       }).join('');
     }
 
     function renderAllTimeHTML() {
       if (!state.allTime.length) return '<p class="text-stone-500 text-sm">No past results yet.</p>';
+      const primary = state.branding.primary || '#1e3a5f';
       return state.allTime.map(q => {
         const results = q.results || {};
         const total = Object.values(results).reduce((a,b) => a + b, 0) || 0;
@@ -264,7 +305,7 @@
           const pct = total ? Math.round((count / total) * 100) : 0;
           return `<div class="mb-2">
             <div class="flex justify-between text-xs mb-1"><span>${opt}</span><span>${pct}% · ${count}</span></div>
-            <div class="h-2 bg-stone-200 rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${pct}%;background:${state.branding.primary || '#1e3a5f'}"></div></div>
+            <div class="h-2 bg-stone-200 rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${pct}%;background:${primary}"></div></div>
           </div>`;
         }).join('');
         return `<div class="mb-5 pb-4 border-b border-stone-200">
