@@ -61,7 +61,9 @@
       allTime: [],
       newAnswers: [],
       draftQuestion: '',
-      editingId: null
+      editingId: null,
+      questionType: 'custom',
+      grouped: false
     };
     let pollTimer;
 
@@ -231,7 +233,15 @@
       if (!live || !live.question) return '';
       const results = live.results || {};
       const total = Object.values(results).reduce((a,b) => a + b, 0) || 0;
-      const opts = live.options ? live.options.split('|') : (live.type === 'yesno' ? ['Yes','No'] : Object.keys(results).length ? Object.keys(results) : ['1','2','3','4','5']);
+      const isFill = live.type === 'fill';
+      let opts;
+      if (isFill) {
+        // For fill-in-the-blank, show all unique answers sorted by count
+        opts = Object.keys(results).sort((a, b) => (results[b] || 0) - (results[a] || 0));
+      } else {
+        opts = live.options ? live.options.split('|') : (live.type === 'yesno' ? ['Yes','No'] : Object.keys(results).length ? Object.keys(results) : ['1','2','3','4','5']);
+      }
+      if (!opts.length) return '<p class="text-stone-500 text-sm">No answers yet.</p>';
       return opts.map(opt => {
         const count = results[opt] || 0;
         const pct = total ? Math.round((count / total) * 100) : 0;
@@ -247,7 +257,8 @@
       return state.allTime.map(q => {
         const results = q.results || {};
         const total = Object.values(results).reduce((a,b) => a + b, 0) || 0;
-        const opts = q.options ? q.options.split('|') : Object.keys(results);
+        const isFill = q.type === 'fill';
+        const opts = isFill ? Object.keys(results).sort((a,b) => (results[b]||0) - (results[a]||0)) : (q.options ? q.options.split('|') : Object.keys(results));
         const bars = opts.map(opt => {
           const count = results[opt] || 0;
           const pct = total ? Math.round((count / total) * 100) : 0;
@@ -257,7 +268,7 @@
           </div>`;
         }).join('');
         return `<div class="mb-5 pb-4 border-b border-stone-200">
-          <div class="font-medium text-sm mb-2">${q.text}</div>
+          <div class="font-medium text-sm mb-2">${q.text}${isFill ? ' <span class="text-xs text-stone-400">(fill-in)</span>' : ''}</div>
           ${bars}
         </div>`;
       }).join('');
@@ -328,6 +339,7 @@
           : '<p class="text-stone-500 text-sm">No archived questions</p>';
         const formTitle = state.editingId ? 'Edit question' : 'New question';
         const formButton = state.editingId ? 'Update question' : 'Save question';
+        const isFill = state.questionType === 'fill';
         app.innerHTML = `
           <div class="min-h-screen p-6 max-w-6xl mx-auto">
             <header class="flex items-center justify-between mb-8">
@@ -368,6 +380,12 @@
                   <h3 class="font-medium mb-3">${formTitle}</h3>
                   <label class="block text-sm mb-1">Question</label>
                   <textarea id="qText" rows="2" class="mb-3" placeholder="What do you want to ask?" oninput="state.draftQuestion = this.value">${state.draftQuestion.replace(/</g,'<').replace(/>/g,'>')}</textarea>
+                  <label class="block text-sm mb-2">Answer type</label>
+                  <div class="flex gap-2 mb-3">
+                    <button type="button" onclick="setQuestionType('custom')" class="px-3 py-1.5 rounded-lg text-sm ${!isFill ? 'text-white' : 'bg-stone-200'}" style="${!isFill ? 'background:' + primary : ''}">Multiple choice</button>
+                    <button type="button" onclick="setQuestionType('fill')" class="px-3 py-1.5 rounded-lg text-sm ${isFill ? 'text-white' : 'bg-stone-200'}" style="${isFill ? 'background:' + primary : ''}">Fill in the blank</button>
+                  </div>
+                  ${!isFill ? `
                   <label class="block text-sm mb-2">Answers</label>
                   <div id="answerList" class="space-y-2 mb-3">
                     ${state.newAnswers.map((a, i) => `<div class="flex gap-2"><input value="${a.replace(/"/g,'"')}" onchange="updateAnswer(${i}, this.value)" class="flex-1" /><button onclick="removeAnswer(${i})" class="px-3 bg-stone-200 rounded text-sm">×</button></div>`).join('')}
@@ -376,6 +394,7 @@
                     <input id="newAnswerInput" placeholder="Add an answer" class="flex-1" onkeydown="if(event.key==='Enter') addAnswer()" />
                     <button onclick="addAnswer()" class="px-4 py-2 bg-stone-200 rounded text-sm">Add</button>
                   </div>
+                  ` : `<p class="text-sm text-stone-500 mb-3">Audience will type their own answer. Similar answers (ignoring spaces and capitalization) are grouped automatically.</p>`}
                   <button onclick="saveQuestion()" class="px-4 py-2 rounded-lg text-white text-sm" style="background:${primary}">${formButton}</button>
                   <button onclick="toggleAdd()" class="ml-2 px-4 py-2 rounded-lg bg-stone-200 text-sm">Cancel</button>
                   <div id="qError" class="text-sm text-red-600 mt-2"></div>
@@ -388,7 +407,10 @@
               <section class="card">
                 <div class="flex justify-between items-center mb-4">
                   <h2 class="font-semibold uppercase tracking-wide text-sm text-stone-500">On screen</h2>
-                  <button onclick="toggleAllTime()" class="text-xs px-3 py-1 rounded-lg bg-stone-200">${state.showAllTime ? 'Show live' : 'Show all-time'}</button>
+                  <div class="flex gap-2">
+                    ${state.live && state.live.type === 'fill' ? `<button onclick="groupAnswers()" class="text-xs px-3 py-1 rounded-lg bg-stone-200">Group similar</button>` : ''}
+                    <button onclick="toggleAllTime()" class="text-xs px-3 py-1 rounded-lg bg-stone-200">${state.showAllTime ? 'Show live' : 'Show all-time'}</button>
+                  </div>
                 </div>
                 ${state.showAllTime ? `
                   <div id="alltime">${renderAllTimeHTML()}</div>
@@ -467,8 +489,14 @@
         return;
       }
       const primary = state.branding.primary || '#1e3a5f';
+      if (state.live.type === 'fill') {
+        el.innerHTML = `
+          <input id="fillInput" placeholder="Type your answer" class="mb-3 text-center" onkeydown="if(event.key==='Enter') submitFill()" />
+          <button onclick="submitFill()" class="w-full py-3 rounded-xl text-white font-semibold" style="background:${primary}">Submit</button>`;
+        return;
+      }
       const opts = state.live.options ? state.live.options.split('|') : (state.live.type === 'yesno' ? ['Yes','No'] : ['1','2','3','4','5']);
-      el.innerHTML = opts.map(c => `<button onclick="submitAnswer('${c}')" class="w-full py-3 rounded-xl text-white font-semibold mb-3" style="background:${primary}">${c}</button>`).join('');
+      el.innerHTML = opts.map(c => `<button onclick="submitAnswer('${c.replace(/'/g, "\\'")}')" class="w-full py-3 rounded-xl text-white font-semibold mb-3" style="background:${primary}">${c}</button>`).join('');
     }
 
     function renderQList() {
@@ -476,10 +504,11 @@
       const isLive = state.live && state.live.active;
       return state.questions.map(q => {
         const thisLive = isLive && state.live.question_id === q.id;
+        const typeLabel = q.type === 'fill' ? ' <span class="text-xs text-stone-400">(fill-in)</span>' : '';
         return `
         <div class="q-item flex justify-between items-center">
           <div>
-            <div class="font-medium text-sm">${q.text}</div>
+            <div class="font-medium text-sm">${q.text}${typeLabel}</div>
             <div class="text-xs text-stone-500">Used ${q.used || 0} times</div>
           </div>
           <div class="flex gap-2">
@@ -491,6 +520,14 @@
       }).join('');
     }
 
+    function setQuestionType(t) {
+      state.questionType = t;
+      if (t === 'fill') state.newAnswers = [];
+      const qText = document.getElementById('qText');
+      if (qText) state.draftQuestion = qText.value;
+      render();
+    }
+
     function toggleBrand() { state.showBrand = !state.showBrand; render(); }
     function toggleAdd() {
       state.showAdd = !state.showAdd;
@@ -498,6 +535,7 @@
         state.newAnswers = [];
         state.draftQuestion = '';
         state.editingId = null;
+        state.questionType = 'custom';
       } else {
         state.editingId = null;
       }
@@ -524,6 +562,19 @@
       state.showAllTime = !state.showAllTime;
       if (state.showAllTime) await loadAllTime();
       render();
+    }
+
+    async function groupAnswers() {
+      try {
+        const res = await api(`/api/host/${state.hostCode}/group`, { method: 'POST', body: { password: state.hostPassword } });
+        if (state.live && res.results) {
+          state.live.results = res.results;
+          state.live.grouped = true;
+          updateLiveParts();
+        }
+      } catch (e) {
+        console.warn('Group failed', e);
+      }
     }
 
     async function checkCode() {
@@ -603,27 +654,29 @@
         if (errEl) errEl.textContent = 'Please enter a question.';
         return;
       }
-      if (!state.newAnswers.length) {
+      if (state.questionType !== 'fill' && !state.newAnswers.length) {
         if (errEl) errEl.textContent = 'Please add at least one answer.';
         return;
       }
-      const options = state.newAnswers.filter(Boolean).join('|');
+      const options = state.questionType === 'fill' ? '' : state.newAnswers.filter(Boolean).join('|');
+      const qtype = state.questionType || 'custom';
       try {
         if (state.editingId) {
           await api(`/api/host/${state.hostCode}/questions/${state.editingId}`, {
             method: 'PUT',
-            body: { text, options, type: 'custom', password: state.hostPassword }
+            body: { text, options, type: qtype, password: state.hostPassword }
           });
         } else {
           await api(`/api/host/${state.hostCode}/questions`, {
             method: 'POST',
-            body: { text, type: 'custom', options, password: state.hostPassword }
+            body: { text, type: qtype, options, password: state.hostPassword }
           });
         }
         state.showAdd = false;
         state.newAnswers = [];
         state.draftQuestion = '';
         state.editingId = null;
+        state.questionType = 'custom';
         state.statusMsg = 'Saved.';
         await loadQuestions();
         render();
@@ -664,7 +717,8 @@
       if (!q) return;
       state.editingId = qid;
       state.draftQuestion = q.text;
-      state.newAnswers = (q.options || '').split('|').filter(Boolean);
+      state.questionType = q.type === 'fill' ? 'fill' : 'custom';
+      state.newAnswers = state.questionType === 'fill' ? [] : (q.options || '').split('|').filter(Boolean);
       state.showAdd = true;
       render();
     }
@@ -751,6 +805,7 @@
       try {
         await api('/api/session', { method: 'POST', body: { host: state.hostCode, question_id: qid, password: state.hostPassword } });
         state.statusMsg = 'Live — projector and phones will update.';
+        state.grouped = false;
         await loadQuestions();
         render();
         setTimeout(() => { state.statusMsg = ''; const s = document.getElementById('status'); if (s) s.textContent = ''; }, 3000);
@@ -774,6 +829,13 @@
         state.answered = true;
         renderChoices();
       } catch {}
+    }
+
+    async function submitFill() {
+      const input = document.getElementById('fillInput');
+      const val = input && input.value.trim();
+      if (!val) return;
+      await submitAnswer(val);
     }
 
     function sendFeedback() {
