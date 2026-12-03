@@ -5,6 +5,7 @@ import uuid
 import time
 import os
 import hashlib
+import re
 
 app = Flask(__name__, static_folder='.')
 CORS(app)
@@ -82,6 +83,21 @@ def check_password(code, password):
     if not stored:
         return True
     return stored == hash_pw(password or '')
+
+def normalize_answer(text):
+    """Simple normalization for grouping similar free-text answers."""
+    if not text:
+        return ''
+    t = text.strip().lower()
+    t = re.sub(r'[^a-z0-9\s]', '', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    # Basic synonym mapping
+    synonyms = {
+        'yes': 'yes', 'yeah': 'yes', 'yep': 'yes', 'yup': 'yes', 'ya': 'yes', 'sure': 'yes', 'ok': 'yes', 'okay': 'yes',
+        'no': 'no', 'nope': 'no', 'nah': 'no', 'never': 'no',
+        'maybe': 'maybe', 'idk': 'maybe', 'unsure': 'maybe', 'not sure': 'maybe'
+    }
+    return synonyms.get(t, t)
 
 @app.route('/')
 def index():
@@ -181,8 +197,10 @@ def questions(code):
         if not data.get('text'):
             conn.close()
             return jsonify({'error': 'Question text required'}), 400
+        qtype = data.get('type', 'custom')
+        options = data.get('options', '')
         c.execute('INSERT INTO questions (host_code, text, qtype, options) VALUES (?, ?, ?, ?)',
-                  (code, data['text'], data.get('type', 'yesno'), data.get('options', '')))
+                  (code, data['text'], qtype, options))
         conn.commit()
         qid = c.lastrowid
         conn.close()
@@ -307,6 +325,12 @@ def current_session(code):
 @app.route('/api/answer', methods=['POST'])
 def submit_answer():
     data = request.json
+    choice = (data.get('choice') or '').strip()
+    if not choice:
+        return jsonify({'error': 'Answer required'}), 400
+    # Limit free-text length
+    if len(choice) > 200:
+        choice = choice[:200]
     conn = sqlite3.connect(DB)
     c = conn.cursor()
     c.execute('SELECT active FROM sessions WHERE id=?', (data['session_id'],))
@@ -315,10 +339,42 @@ def submit_answer():
         conn.close()
         return jsonify({'error': 'not active'}), 400
     c.execute('INSERT INTO answers (session_id, choice, timestamp) VALUES (?, ?, ?)',
-              (data['session_id'], data['choice'], int(time.time())))
+              (data['session_id'], choice, int(time.time())))
     conn.commit()
     conn.close()
     return jsonify({'ok': True})
+
+@app.route('/api/host/<code>/group', methods=['POST'])
+def group_answers(code):
+    """Group similar free-text answers for the current session."""
+    data = request.json or {}
+    pw = request.headers.get('X-Password') or data.get('password', '')
+    if not check_password(code, pw):
+        return jsonify({'error': 'Unauthorized'}), 401
+    conn = sqlite3.connect(DB)
+    c = conn.cursor()
+    c.execute('''SELECT s.id FROM sessions s WHERE s.host_code=? ORDER BY s.started DESC LIMIT 1''', (code,))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return jsonify({'results': {}})
+    session_id = row[0]
+    c.execute('SELECT choice, COUNT(*) FROM answers WHERE session_id=? GROUP BY choice', (session_id,))
+    raw = c.fetchall()
+    conn.close()
+
+    grouped = {}
+    for choice, cnt in raw:
+        key = normalize_answer(choice) or choice
+        if key not in grouped:
+            grouped[key] = {'count': 0, 'examples': []}
+        grouped[key]['count'] += cnt
+        if choice not in grouped[key]['examples'] and len(grouped[key]['examples']) < 3:
+            grouped[key]['examples'].append(choice)
+
+    # Sort by count descending
+    results = {k: v['count'] for k, v in sorted(grouped.items(), key=lambda x: -x[1]['count'])}
+    return jsonify({'results': results, 'grouped': True})
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8000))
